@@ -9,13 +9,25 @@ Two-player Quoridor on a 9×9 board with a pygame GUI and three computer opponen
 
 ## Installation
 
-```bash
-git clone <repo-url>
-cd quoridor
-python -m pip install -r requirements.txt
+The whole team uses **Python 3.12** in a local virtual environment managed by [uv](https://docs.astral.sh/uv/), so everyone runs the same versions. uv downloads Python 3.12 by itself if you don't have it.
+
+```powershell
+git clone https://github.com/yossef-seyam/quoridor-ai.git
+cd quoridor-ai
+py -m pip install uv                    # once per machine
+py -m uv venv --python 3.12
+py -m uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+.venv\Scripts\activate
+python --version                        # must print Python 3.12.x
 ```
 
-Requires Python 3.11+.
+If PowerShell refuses to run `activate` ("running scripts is disabled"), run this once and try again:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+Activate the venv (`.venv\Scripts\activate`) every time you open a new terminal. After someone changes `requirements.txt`, rerun the `uv pip install` line.
 
 ## Run
 
