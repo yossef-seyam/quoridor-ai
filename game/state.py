@@ -10,51 +10,109 @@ Contract (see docs/DESIGN.md, section 3):
 
 from __future__ import annotations
 
-from game.actions import Move
+from config import BOARD_SIZE, WALLS_PER_PLAYER
+from game.actions import HWALL, PAWN, Move
+
+Cell = tuple[int, int]
 
 
 class GameState:
-    def __init__(self, size: int = 9, walls_per_player: int = 10) -> None:
+    def __init__(
+        self, size: int = BOARD_SIZE, walls_per_player: int = WALLS_PER_PLAYER
+    ) -> None:
         self.size = size
-        self.pawns: list[tuple[int, int]] = []        # index = player id
-        self.walls_left: list[int] = []
-        self.h_walls: set[tuple[int, int]] = set()    # anchors of horizontal walls
-        self.v_walls: set[tuple[int, int]] = set()    # anchors of vertical walls
-        self.current_player: int = 0
-        self.history: list = []                       # whatever undo() needs
-        raise NotImplementedError
+        self.pawns: list[Cell] = [(size - 1, size // 2), (0, size // 2)]
+        self.walls_left = [walls_per_player, walls_per_player]
+        self.h_walls: set[Cell] = set()
+        self.v_walls: set[Cell] = set()
+        self.current_player = 0
+        # The old pawn square, together with the move, is enough to undo a turn.
+        self.history: list[tuple[Move, Cell]] = []
 
-    # --- queries ---------------------------------------------------------
     def goal_row(self, player: int) -> int:
-        raise NotImplementedError
+        return 0 if player == 0 else self.size - 1
 
     def winner(self) -> int | None:
-        """0 or 1 if that player's pawn is on its goal row, else None."""
-        raise NotImplementedError
+        if self.pawns[0][0] == 0:
+            return 0
+        if self.pawns[1][0] == self.size - 1:
+            return 1
+        return None
 
     def is_terminal(self) -> bool:
-        raise NotImplementedError
+        return self.winner() is not None
 
-    def is_blocked(self, cell: tuple[int, int], neighbor: tuple[int, int]) -> bool:
-        """True if a wall (or the board edge) separates two orthogonally adjacent cells."""
-        raise NotImplementedError
+    def is_blocked(self, cell: Cell, neighbor: Cell) -> bool:
+        """Only an in-bounds orthogonal step can be an open edge."""
+        r, c = cell
+        nr, nc = neighbor
+        n = self.size
+        if not (0 <= r < n and 0 <= c < n and 0 <= nr < n and 0 <= nc < n):
+            return True
+        if r == nr and abs(c - nc) == 1:
+            left = min(c, nc)
+            return (r, left) in self.v_walls or (r - 1, left) in self.v_walls
+        if c == nc and abs(r - nr) == 1:
+            top = min(r, nr)
+            return (top, c) in self.h_walls or (top, c - 1) in self.h_walls
+        return True
 
-    # --- mutation --------------------------------------------------------
     def apply(self, move: Move) -> None:
-        """Play `move` for the current player and switch turns. No validation."""
-        raise NotImplementedError
+        """Play an already validated move in place. Pair with undo during search."""
+        p = self.current_player
+        self.history.append((move, self.pawns[p]))
+        target = (move.row, move.col)
+        if move.kind == PAWN:
+            self.pawns[p] = target
+        else:
+            walls = self.h_walls if move.kind == HWALL else self.v_walls
+            walls.add(target)
+            self.walls_left[p] -= 1
+        self.current_player = 1 - p
 
     def undo(self) -> None:
-        """Revert the last `apply`. Must restore the state exactly."""
-        raise NotImplementedError
+        """Restore one turn. Calling undo on an empty history raises IndexError."""
+        move, previous = self.history.pop()
+        p = 1 - self.current_player
+        self.current_player = p
+        if move.kind == PAWN:
+            self.pawns[p] = previous
+        else:
+            walls = self.h_walls if move.kind == HWALL else self.v_walls
+            walls.remove((move.row, move.col))
+            self.walls_left[p] += 1
 
-    def copy(self) -> "GameState":
-        raise NotImplementedError
+    def copy(self) -> GameState:
+        """All items in the containers are immutable, including history entries."""
+        result = GameState(self.size)
+        result.pawns = self.pawns.copy()
+        result.walls_left = self.walls_left.copy()
+        result.h_walls = self.h_walls.copy()
+        result.v_walls = self.v_walls.copy()
+        result.current_player = self.current_player
+        result.history = self.history.copy()
+        return result
 
-    # --- persistence (bonus: save/load) ----------------------------------
     def to_dict(self) -> dict:
-        raise NotImplementedError
+        """A detached JSON-compatible snapshot with deterministic wall ordering."""
+        return {
+            "size": self.size,
+            "pawns": [list(cell) for cell in self.pawns],
+            "walls_left": self.walls_left.copy(),
+            "h_walls": [list(cell) for cell in sorted(self.h_walls)],
+            "v_walls": [list(cell) for cell in sorted(self.v_walls)],
+            "current_player": self.current_player,
+            "history": [[list(move), list(previous)] for move, previous in self.history],
+        }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "GameState":
-        raise NotImplementedError
+    def from_dict(cls, data: dict) -> GameState:
+        """Restore a snapshot or a fixed experiment position without a history."""
+        state = cls(size=data.get("size", BOARD_SIZE))
+        state.pawns = [(r, c) for r, c in data["pawns"]]
+        state.walls_left = list(data["walls_left"])
+        state.h_walls = {(r, c) for r, c in data["h_walls"]}
+        state.v_walls = {(r, c) for r, c in data["v_walls"]}
+        state.current_player = data["current_player"]
+        state.history = [(Move(*move), (r, c)) for move, (r, c) in data.get("history", [])]
+        return state
