@@ -6,13 +6,12 @@ Rule checklist (spec section 2), each one needs a test:
 - If a wall or the board edge blocks the straight jump, diagonal moves around the opponent.
 - A wall must be inside the board, must not overlap a same-orientation wall,
   must not cross the other orientation at the same anchor, and the player must have walls left.
-- A wall must leave a path to the goal for BOTH players (_reaches_goal until M2 lands).
+- A wall must leave a path to the goal for BOTH players (pathfinding.has_path).
 """
 
 from __future__ import annotations
 
-from collections import deque
-
+from game import pathfinding
 from game.actions import HWALL, PAWN, VWALL, Move
 from game.state import GameState
 
@@ -62,22 +61,12 @@ def wall_fits(state: GameState, move: Move) -> bool:
 
 
 def _reaches_goal(state: GameState, player: int) -> bool:
-    """Wall-only BFS. M2 can replace this body with pathfinding.has_path(state, player)."""
-    start = state.pawns[player]
-    goal = state.goal_row(player)
-    queue = deque([start])
-    seen = {start}
-    while queue:
-        cell = queue.popleft()
-        r, c = cell
-        if r == goal:
-            return True
-        for dr, dc in _STEPS:
-            other = (r + dr, c + dc)
-            if other not in seen and not state.is_blocked(cell, other):
-                seen.add(other)
-                queue.append(other)
-    return False
+    """Path rule check used by every wall probe.
+
+    Kept as a thin named wrapper (rather than calling pathfinding directly) so tests
+    can monkeypatch it to count or interrupt the BFS calls made by wall legality.
+    """
+    return pathfinding.has_path(state, player)
 
 
 def _keeps_paths(state: GameState, move: Move) -> bool:
