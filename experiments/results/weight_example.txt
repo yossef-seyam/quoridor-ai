@@ -1,0 +1,28 @@
+Position 0 (experiments/positions.json), alpha-beta depth 3
+
+9  .   .   .   .   .   1   .   .   .
+
+8  .   .   .   .   .   .   .   .   .
+               -   -
+7  .   .   .   .   .   .   .   .   .
+       -   -
+6  .   .   .   .   . | .   .   .   .
+       -   -
+5  .   .   .   .   . | .   .   .   .
+   -   -
+4  .   .   .   .   .   .   .   .   .
+   -   -   -   -
+3  .   .   .   .   .   0   .   .   .
+                           -   -
+2  .   .   .   .   .   .   .   .   .
+
+1  .   .   .   .   .   .   .   .   .
+   a   b   c   d   e   f   g   h   i
+to move: player 0 (bottom), walls left [6, 6]
+
+Raw features for the side to move (player 0): {'path_diff': 2.0, 'walls_diff': 0.0, 'mobility': 1.0}
+
+default         weights {'path_diff': 10.0, 'walls_diff': 1.0, 'mobility': 0.5}  ->  f4  ('P', 5, 5)
+path_only       weights {'path_diff': 10.0}  ->  f4  ('P', 5, 5)
+wall_saver      weights {'path_diff': 10.0, 'walls_diff': 6.0, 'mobility': 0.5}  ->  f4  ('P', 5, 5)
+mobility_heavy  weights {'path_diff': 10.0, 'walls_diff': 1.0, 'mobility': 4.0}  ->  f7h  ('H', 1, 5)
