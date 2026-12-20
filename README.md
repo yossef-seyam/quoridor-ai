@@ -45,8 +45,9 @@ python -m experiments.tournament --a hard --b greedy --games 50   # experiments
 | Place wall | Hover a groove, left click |
 | Toggle wall orientation | Right click or `W` |
 | Reset | `R` |
-| Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
-| Menu | `Esc` |
+| Undo / redo | `U` or `Ctrl+Z` / `Ctrl+Y` |
+| Save / load | `S` / `L` (`savegame.json`) |
+| Back to menu | `Esc` |
 
 ## Screenshots
 

@@ -12,3 +12,5 @@ experiments/results/raw/
 report/*.aux
 report/*.log
 report/*.out
+# GUI save file (S / L keys)
+savegame.json
