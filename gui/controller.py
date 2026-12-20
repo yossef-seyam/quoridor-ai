@@ -251,13 +251,10 @@ class GameController:
             note = ""
             try:
                 move = agent.choose_move(snapshot)
-            except NotImplementedError:
-                # M5 hook: the Easy/Medium/Hard agents are filled in by M5 (ai/agents.py).
-                # Until then the GUI stays playable with the greedy step from ai/search.py.
-                move = fallback_move(snapshot)
-                note = f"({agent.name} agent not implemented yet: greedy placeholder move.)"
             except Exception as exc:   # never let a crash in the AI kill the window
-                move, note = None, f"AI error: {exc}"
+                # Keep the game going with the greedy step from ai/search.py, and say so.
+                move = fallback_move(snapshot)
+                note = f"(AI error: {exc!r}; played a greedy move instead.)"
             self.ai_queue.put((generation, move, note))
 
         self.ai_thread = threading.Thread(target=work, name="quoridor-ai", daemon=True)
