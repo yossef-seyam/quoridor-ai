@@ -70,12 +70,12 @@ class FixedAgent(Agent):
         return legal_pawn_moves(state, state.current_player)[0]
 
 
-class StubAgent(Agent):
-    """Behaves like an unimplemented M5 agent."""
-    name = "stub"
+class BrokenAgent(Agent):
+    """An agent that crashes, to check the GUI survives it."""
+    name = "broken"
 
     def choose_move(self, state):
-        raise NotImplementedError
+        raise RuntimeError("boom")
 
 
 # --- geometry -------------------------------------------------------------------
@@ -389,11 +389,25 @@ def test_undo_in_hvc_goes_back_to_human_turn(screen):
     assert ctrl.state.current_player == 0
 
 
-def test_unimplemented_agent_uses_greedy_placeholder(screen):
-    ctrl = GameController(HVC, ai_level="hard", human_player=1, screen=screen, agent=StubAgent())
+def test_crashing_agent_falls_back_to_greedy_move(screen):
+    ctrl = GameController(HVC, ai_level="hard", human_player=1, screen=screen, agent=BrokenAgent())
     wait_for_ai(ctrl)
     assert ctrl.state.pawns[0] == (7, 4)          # greedy step toward row 0
-    assert "not implemented yet" in ctrl.message
+    assert "AI error" in ctrl.message and "boom" in ctrl.message
+
+
+@pytest.mark.parametrize("level", [
+    "easy",
+    pytest.param("medium", marks=pytest.mark.slow),
+    pytest.param("hard", marks=pytest.mark.slow),
+])
+def test_real_agent_answers_in_the_gui(screen, level):
+    ctrl = GameController(HVC, ai_level=level, human_player=1, screen=screen)
+    wait_for_ai(ctrl, timeout=20.0)
+    assert len(ctrl.state.history) == 1
+    assert ctrl.state.current_player == 1          # the human's turn now
+    assert ctrl.message.startswith("Computer played")
+    assert "AI error" not in ctrl.message
 
 
 def test_level_names_map_to_agents():

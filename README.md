@@ -32,10 +32,26 @@ Activate the venv (`.venv\Scripts\activate`) every time you open a new terminal.
 ## Run
 
 ```bash
-python main.py            # play
-python -m pytest          # tests
-python -m experiments.tournament --a hard --b greedy --games 50   # experiments
+python main.py                      # play
+python -m pytest                    # all tests (about 1 min)
+python -m pytest -m "not slow"      # quick tests only
 ```
+
+## Experiments
+
+All scripts are headless, seeded and write CSVs to `experiments/results/`.
+
+```bash
+python -m experiments.pruning_test              # minimax vs alpha-beta node counts (~1 min)
+python -m experiments.depth_test                # depth reached by Hard in 2 s (~1 min)
+python -m experiments.weight_sensitivity        # positions where weight sets disagree (~1 min)
+python -m experiments.tournament --all --games 50 --workers 4   # win rates (hours: run overnight)
+python -m experiments.plot_results              # charts (PNG) + summary.md for the report
+```
+
+Single matchup: `python -m experiments.tournament --a hard --b greedy --games 50`.
+Levels: `random`, `easy` (= greedy), `medium`, `hard`, `hard_tt` (Hard with the transposition table).
+The fixed test positions live in `experiments/positions.json` (`python -m experiments.positions --show` prints them).
 
 ## Controls
 
