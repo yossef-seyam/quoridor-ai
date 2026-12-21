@@ -458,3 +458,164 @@ def test_menu_selection_builds_a_controller(screen):
     menu = Menu(screen)
     ctrl = GameController(screen=screen, **menu.selection())
     assert ctrl.mode == HVC and ctrl.ai_level == "easy" and ctrl.human_player == 0
+
+
+# Bonus modes use real clicks, the same menu-to-controller path and the same
+# window dimensions as the standard game.
+@pytest.mark.parametrize("size", [7, 9, 11])
+@pytest.mark.parametrize("mode", [HVC, HVH, "four"])
+def test_custom_menu_and_board_geometry(screen, size, mode):
+    menu = Menu(screen)
+    menu.click(_button(menu, "mode", mode))
+    menu.click(_button(menu, "size", size))
+    menu.click(_button(menu, "walls_per_player", 15))
+    menu.click(_button(menu, "walls_per_player", "minus"))
+    menu.draw()
+    ctrl = GameController(screen=screen, **menu.selection())
+    ctrl.draw()
+    state = ctrl.state
+    assert state.size == size and state.walls_left == [14] * (4 if mode == "four" else 2)
+    for r in range(size):
+        for c in range(size):
+            rect = cell_rect((r, c), size)
+            assert rect.right < renderer.PANEL_X
+            assert ctrl.renderer.pixel_to_cell(rect.center) == (r, c)
+            assert ctrl.renderer.pixel_to_wall(rect.center, HWALL) is None
+            if r == size - 1 or c == size - 1:
+                continue
+            for kind in (HWALL, VWALL):
+                wall = Move(kind, r, c)
+                center = wall_rect(wall, size).center
+                assert ctrl.renderer.pixel_to_cell(center) is None
+                assert ctrl.renderer.pixel_to_wall(center, kind) == wall
+    last = Move(HWALL, size - 2, size - 2)
+    ctrl.mouse_pos = wall_rect(last, size).center
+    assert ctrl.wall_preview() == (last, True)
+    click(ctrl, ctrl.mouse_pos)
+    assert state.walls_left[0] == 13
+    assert (size - 2, size - 2) in state.h_walls
+    # Once played, the same groove gives an invalid red preview to the next
+    # human. Move the pointer away before sampling the permanent wall colour.
+    assert ctrl.wall_preview() == (None if mode == HVC else (last, False))
+    anchor = ctrl.mouse_pos
+    ctrl.handle_event(pygame.event.Event(pygame.MOUSEMOTION, pos=(0, 0)))
+    ctrl.draw()
+    assert screen.get_at(anchor)[:3] == renderer.WALL_COLOR
+    ctrl.reset()
+    assert ctrl.state.size == size and ctrl.state.walls_left == [14] * state.num_players
+    assert not ctrl.state.history
+
+
+def test_four_player_menu_defaults_and_wall_limits(screen):
+    menu = Menu(screen)
+    menu.click(_button(menu, "mode", "four"))
+    ctrl = GameController(**menu.selection())
+    assert ctrl.state.walls_left == [5] * 4 and ctrl.agent is None
+    for _ in range(30):
+        menu.click(_button(menu, "walls_per_player", "plus"))
+    assert menu.walls_per_player == 20
+    menu.click(_button(menu, "mode", HVC))
+    assert menu.walls_per_player == 10
+    menu.click(_button(menu, "mode", "four"))
+    assert menu.walls_per_player == 20
+    for _ in range(30):
+        menu.click(_button(menu, "walls_per_player", "minus"))
+    ctrl = GameController(screen=screen, **menu.selection())
+    assert ctrl.state.walls_left == [0] * 4
+    click(ctrl, anchor_center(0, 0))
+    assert "no walls left" in ctrl.message
+    assert ctrl.state.current_player == 0
+
+
+def test_four_player_history_and_cross_mode_load(screen, tmp_path):
+    path = tmp_path / "game.json"
+    ctrl = GameController("four", size=11, walls_per_player=8, screen=screen, save_path=path)
+    snapshots = [ctrl.state.to_dict()]
+    for p, target in enumerate([(9, 5), (5, 1), (1, 5), (5, 9)]):
+        assert ctrl.state.current_player == p
+        click(ctrl, cell_rect(target, 11).center)
+        assert ctrl.state.pawns[p] == target
+        ctrl.draw()
+        snapshots.append(ctrl.state.to_dict())
+    press(ctrl, pygame.K_w)
+    click(ctrl, wall_rect(Move(VWALL, 9, 9), 11).center)
+    snapshots.append(ctrl.state.to_dict())
+    assert ctrl.state.walls_left == [7, 8, 8, 8]
+    ctrl.save()
+    loaded = GameController(HVC, "easy", screen=screen, save_path=path)
+    loaded.load()
+    loaded.draw()
+    assert loaded.mode == "four" and loaded.agent is None
+    assert loaded.orientation == VWALL and loaded.renderer.size == 11
+    assert loaded.state.to_dict() == snapshots[-1]
+    for expected in reversed(snapshots[:-1]):
+        loaded.undo()
+        assert loaded.state.to_dict() == expected
+    for expected in snapshots[1:]:
+        loaded.redo()
+        assert loaded.state.to_dict() == expected
+    loaded.reset()
+    assert loaded.state.to_dict() == snapshots[0]
+
+
+def test_legacy_two_player_save_loads_inside_four_player_game(screen, tmp_path):
+    import json
+
+    path = tmp_path / "game.json"
+    old = {"mode": HVC, "human_player": 1, "ai_level": "easy",
+           "state": {"size": 9, "pawns": [[8, 4], [0, 4]], "walls_left": [10, 10],
+                     "h_walls": [], "v_walls": [], "current_player": 0, "history": []}}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    ctrl = GameController("four", size=7, screen=screen, save_path=path)
+    ctrl.load()
+    assert ctrl.mode == HVC and ctrl.ai_level == "easy" and ctrl.ai_player == 0
+    assert ctrl.state.size == 9 and ctrl.human_player == 1
+    wait_for_ai(ctrl)
+    assert ctrl.state.pawns[0] == (7, 4)
+    assert ctrl.message.startswith("Computer played e2")
+    before = ctrl.state.to_dict()
+    old["mode"] = "four"  # a broken file must not partially replace the game
+    path.write_text(json.dumps(old), encoding="utf-8")
+    ctrl.load()
+    assert "Could not load" in ctrl.message
+    assert ctrl.state.to_dict() == before and ctrl.mode == HVC
+
+
+@pytest.mark.parametrize("size", [7, 11])
+def test_custom_ai_coordinates_and_stale_worker(screen, tmp_path, size):
+    path = tmp_path / "game.json"
+    GameController("four", screen=screen, save_path=path).save()
+    ctrl = GameController(HVC, "easy", human_player=1, size=size, screen=screen, save_path=path)
+    wait_for_ai(ctrl)
+    assert f"{chr(97 + size // 2)}2" in ctrl.message
+    ctrl.reset()
+    ctrl.agent = FixedAgent(delay=0.05)
+    ctrl.update()
+    ctrl.load()
+    ctrl.ai_thread.join(2)
+    ctrl.update()
+    assert ctrl.state.num_players == 4 and not ctrl.ai_busy
+    assert not ctrl.state.history and ctrl.state.current_player == 0
+
+
+@pytest.mark.parametrize("stock", [0, 1])
+def test_corridor_only_skips_a_seat_with_no_legal_action(screen, tmp_path, stock):
+    ctrl = GameController("four", size=7, walls_per_player=2, screen=screen,
+                          save_path=tmp_path / "game.json")
+    # P1's sole exit is a narrow tunnel occupied by two other pawns.
+    state = ctrl.state
+    state.pawns = [(6, 3), (5, 3), (4, 3), (3, 6)]
+    state.v_walls.update({(5, 2), (5, 3)})
+    state.walls_left = [stock, 2, 2, 2]
+    state.current_player = 3
+    before = state.to_dict()
+    assert ctrl.play(Move(PAWN, 3, 5))
+    assert state.current_player == (1 if stock == 0 else 0)
+    assert ("No moves" in ctrl.message) == (stock == 0)
+    after = state.to_dict()
+    ctrl.save()
+    ctrl.load()
+    ctrl.undo()
+    assert ctrl.state.to_dict() == before
+    ctrl.redo()
+    assert ctrl.state.to_dict() == after

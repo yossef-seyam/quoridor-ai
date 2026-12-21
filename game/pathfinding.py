@@ -1,4 +1,4 @@
-"""BFS over the 9x9 grid. Pawns are ignored; only walls block (see DESIGN.md assumptions).
+"""BFS over the current grid. Pawns are ignored; only walls block (see DESIGN.md assumptions).
 
 These functions are the hottest code in the project: wall legality and the evaluation
 function both call them thousands of times per AI move. Keep them allocation-light.
@@ -11,28 +11,21 @@ from collections import deque
 from game.state import Cell, GameState
 
 
-def _directions(player: int) -> tuple[tuple[int, int], ...]:
-    """Forward first, then sideways, then back, so ties resolve toward the goal.
-
-    Player 0 walks up (row 0), player 1 walks down (row 8). The order only changes
-    which of several equally short paths `shortest_path` returns, never the length.
-    """
-    forward = -1 if player == 0 else 1
+def _directions(axis: int, target: int) -> tuple[Cell, ...]:
+    """Forward first for deterministic ties, including horizontal races."""
+    forward = -1 if target == 0 else 1
+    if axis == 1:
+        return ((0, forward), (-1, 0), (1, 0), (0, -forward))
     return ((forward, 0), (0, -1), (0, 1), (-forward, 0))
 
 
 def _bfs(state: GameState, player: int) -> tuple[Cell | None, dict[Cell, Cell | None]]:
-    """Search from the player's pawn until any goal-row cell is reached.
-
-    Returns the goal cell that was reached (None if the goal row is walled off) and the
-    parent map, which `shortest_path` walks backwards. The edge test is
-    `state.is_blocked`, so pathfinding and move generation agree on what a wall blocks.
-    """
+    """Return the first reachable goal-edge cell and a map for path reconstruction."""
     start = state.pawns[player]
-    goal = state.goal_row(player)
-    if start[0] == goal:
+    axis, goal = state.goals[player]
+    if start[axis] == goal:
         return start, {start: None}
-    steps = _directions(player)
+    steps = _directions(axis, goal)
     blocked = state.is_blocked
     parent: dict[Cell, Cell | None] = {start: None}
     queue = deque([start])
@@ -44,14 +37,14 @@ def _bfs(state: GameState, player: int) -> tuple[Cell | None, dict[Cell, Cell | 
             if other in parent or blocked(cell, other):
                 continue
             parent[other] = cell
-            if other[0] == goal:
+            if other[axis] == goal:
                 return other, parent
             queue.append(other)
     return None, parent
 
 
 def shortest_path_length(state: GameState, player: int) -> int | None:
-    """Number of steps from the player's pawn to its goal row, or None if unreachable."""
+    """Number of steps from the player's pawn to its goal edge, or None if unreachable."""
     path = shortest_path(state, player)
     return None if path is None else len(path)
 

@@ -6,7 +6,7 @@ Rule checklist (spec section 2), each one needs a test:
 - If a wall or the board edge blocks the straight jump, diagonal moves around the opponent.
 - A wall must be inside the board, must not overlap a same-orientation wall,
   must not cross the other orientation at the same anchor, and the player must have walls left.
-- A wall must leave a path to the goal for BOTH players (pathfinding.has_path).
+- A wall must leave a path to the goal for every player (pathfinding.has_path).
 """
 
 from __future__ import annotations
@@ -19,29 +19,32 @@ _STEPS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 
 
 def legal_pawn_moves(state: GameState, player: int) -> list[Move]:
-    """Generate destinations for either pawn, regardless of whose turn it is."""
+    """Jump one adjacent pawn. If the landing is blocked, try the side exits."""
     if state.is_terminal():
         return []
-    start = state.pawns[player]
-    opponent = state.pawns[1 - player]
+    occupied = state.pawns
+    start = occupied[player]
     moves = []
     for dr, dc in _STEPS:
         r, c = start[0] + dr, start[1] + dc
-        if state.is_blocked(start, (r, c)):
+        neighbor = (r, c)
+        if state.is_blocked(start, neighbor):
             continue
-        if (r, c) != opponent:
+        if neighbor not in occupied:
             moves.append(Move(PAWN, r, c))
             continue
 
         beyond = (r + dr, c + dc)
-        if not state.is_blocked(opponent, beyond):
+        if beyond not in occupied and not state.is_blocked(neighbor, beyond):
             moves.append(Move(PAWN, *beyond))
             continue
 
-        # The straight jump is closed. Try both perpendicular exits from the opponent.
+        # A second pawn also closes the landing. Never jump two in a row.
         for side in ((r + dc, c - dr), (r - dc, c + dr)):
-            if not state.is_blocked(opponent, side):
-                moves.append(Move(PAWN, *side))
+            if side not in occupied and not state.is_blocked(neighbor, side):
+                move = Move(PAWN, *side)
+                if move not in moves:   # two adjacent pawns can share an exit
+                    moves.append(move)
     return moves
 
 
@@ -75,7 +78,10 @@ def _keeps_paths(state: GameState, move: Move) -> bool:
     anchor = (move.row, move.col)
     walls.add(anchor)
     try:
-        return _reaches_goal(state, 0) and _reaches_goal(state, 1)
+        for p in range(state.num_players):
+            if not _reaches_goal(state, p):
+                return False
+        return True
     finally:
         walls.remove(anchor)
 
@@ -97,6 +103,20 @@ def legal_moves(state: GameState) -> list[Move]:
     """Pawn moves first, then walls, for the current player."""
     p = state.current_player
     return legal_pawn_moves(state, p) + legal_wall_moves(state, p)
+
+
+def next_active_player(state: GameState) -> int:
+    """A narrow corridor can leave a pawn behind two others with no legal action.
+
+    A player with any valid pawn move or wall must take their turn. Only probe
+    walls when all pawn moves are blocked. The caller checks for a winner first.
+    """
+    for offset in range(state.num_players):
+        p = (state.current_player + offset) % state.num_players
+        if legal_pawn_moves(state, p) or legal_wall_moves(state, p):
+            return p
+    # All pawns being immobile would require every goal path to be sealed.
+    return state.current_player
 
 
 def is_legal(state: GameState, move: Move) -> bool:

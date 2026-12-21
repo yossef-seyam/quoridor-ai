@@ -118,3 +118,103 @@ def test_undo_empty_does_not_change_turn(new_state):
     with pytest.raises(IndexError):
         new_state.undo()
     assert new_state.to_dict() == before
+
+
+@pytest.mark.parametrize("size", [7, 9, 11])
+def test_four_player_goals_and_initial_paths(size):
+    from game.pathfinding import shortest_path
+
+    state = GameState(size=size, num_players=4)
+    last, mid = size - 1, size // 2
+    assert state.pawns == [(last, mid), (mid, 0), (0, mid), (mid, last)]
+    assert state.walls_left == [5] * 4
+    assert state.winner() is None
+    for p in range(4):
+        path = shortest_path(state, p)
+        assert len(path) == last
+        assert path[-1] == state.pawns[(p + 2) % 4]
+
+
+@pytest.mark.parametrize("player,start,target", [
+    (0, (1, 2), (0, 2)), (1, (2, 7), (2, 8)),
+    (2, (7, 3), (8, 3)), (3, (6, 1), (6, 0)),
+])
+def test_four_player_winner_and_undo(player, start, target):
+    from game.pathfinding import shortest_path_length
+    from game.rules import is_legal, legal_moves
+
+    state = GameState(num_players=4)
+    state.pawns[player] = start
+    state.current_player = player
+    move = Move("P", *target)
+    assert is_legal(state, move)
+    before = state.to_dict()
+    state.apply(move)
+    assert state.winner() == player
+    assert shortest_path_length(state, player) == 0
+    assert legal_moves(state) == []
+    state.undo()
+    assert state.to_dict() == before
+
+
+def test_four_player_jumps_never_land_on_or_skip_two_pawns():
+    from game.rules import legal_pawn_moves
+
+    state = GameState(num_players=4)
+    state.pawns = [(4, 4), (3, 4), (2, 4), (3, 3)]
+    assert set(legal_pawn_moves(state, 0)) == {
+        Move("P", 3, 5), Move("P", 5, 4), Move("P", 4, 3), Move("P", 4, 5),
+    }
+    # A blocked jump up and a blocked jump right have one diagonal exit in common.
+    state.pawns = [(4, 4), (3, 4), (4, 5), (2, 4)]
+    state.v_walls.add((4, 5))
+    moves = legal_pawn_moves(state, 0)
+    assert moves.count(Move("P", 3, 5)) == 1
+    assert len(moves) == len(set(moves))
+    state.v_walls.clear()
+    assert Move("P", 4, 6) in legal_pawn_moves(state, 0)
+
+
+@pytest.mark.parametrize("p,cell,existing,closing", [
+    (0, (8, 0), ("H", 7, 0), ("V", 7, 1)),
+    (1, (0, 0), ("V", 0, 0), ("H", 1, 0)),
+    (2, (0, 8), ("H", 0, 7), ("V", 0, 6)),
+    (3, (8, 8), ("V", 7, 7), ("H", 6, 7)),
+])
+def test_four_player_wall_cannot_trap_any_seat(p, cell, existing, closing):
+    from game.rules import is_legal, wall_fits
+    from game.pathfinding import has_path
+
+    state = GameState(num_players=4)
+    state.pawns[p] = cell
+    assert is_legal(state, Move(*existing))
+    state.apply(Move(*existing))
+    assert all(has_path(state, q) for q in range(4))
+    wall = Move(*closing)
+    before = state.to_dict()
+    assert wall_fits(state, wall)
+    assert not is_legal(state, wall)
+    assert state.to_dict() == before
+    state.apply(wall)  # probe the forbidden position to verify which path it closes
+    assert [q for q in range(4) if not has_path(state, q)] == [p]
+
+
+def test_custom_game_save_copy_and_full_undo():
+    from game.rules import is_legal
+
+    state = GameState(11, 13, 4)
+    snapshots = []
+    for move in [Move("P", 9, 5), Move("V", 9, 9), Move("P", 1, 5),
+                 Move("H", 0, 1), Move("H", 5, 6)]:
+        assert is_legal(state, move)
+        snapshots.append(state.to_dict())
+        state.apply(move)
+    assert state.walls_left == [12, 12, 13, 12]
+    assert state.current_player == 1
+    data = state.to_dict()
+    for other in (state.copy(), GameState.from_dict(json.loads(json.dumps(data)))):
+        assert other.to_dict() == data
+        for before in reversed(snapshots):
+            other.undo()
+            assert other.to_dict() == before
+    assert state.to_dict() == data

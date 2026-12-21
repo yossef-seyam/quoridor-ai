@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pygame
 
+from config import BOARD_SIZE, BOARD_SIZES, MAX_CUSTOM_WALLS
 from ai.agents import make_agent
 from ai.base_agent import Agent
 from ai.search import fallback_move
@@ -32,7 +33,7 @@ from game.state import GameState
 from gui import renderer
 from gui.renderer import Renderer
 
-HVH, HVC = "hvh", "hvc"
+HVH, HVC, FOUR = "hvh", "hvc", "four"
 MENU, QUIT = "menu", "quit"
 FPS = 60
 SAVE_PATH = Path("savegame.json")
@@ -42,7 +43,7 @@ LEVEL_TO_AGENT = {"easy": "greedy", "medium": "medium", "hard": "hard"}
 
 
 def player_label(p: int) -> str:
-    """Players are 0/1 in code and "Player 1"/"Player 2" on screen."""
+    """Player numbers are one-based on screen."""
     return f"Player {p + 1}"
 
 
@@ -55,23 +56,14 @@ class GameController:
         screen: pygame.Surface | None = None,
         agent: Agent | None = None,
         save_path: Path | str = SAVE_PATH,
+        size: int = BOARD_SIZE,
+        walls_per_player: int | None = None,
     ) -> None:
-        if mode not in (HVH, HVC):
-            raise ValueError(f"Unknown mode: {mode!r}")
-        if mode == HVC and ai_level not in LEVEL_TO_AGENT and agent is None:
-            raise ValueError(f"Unknown AI level: {ai_level!r}")
-        self.mode = mode
-        self.ai_level = ai_level
-        self.human_player = human_player
-        self.ai_player = 1 - human_player if mode == HVC else None
-        # `agent` lets tests (and later experiments) inject any Agent.
-        self.agent = agent or (make_agent(LEVEL_TO_AGENT[ai_level]) if mode == HVC else None)
+        state = GameState(size, walls_per_player, 4 if mode == FOUR else 2)
+        self._configure(state, mode, ai_level, human_player, agent)
         self.save_path = Path(save_path)
-
         self.screen = screen
-        self.renderer = Renderer(screen) if screen is not None else None
-
-        self.state = GameState()
+        self.renderer = Renderer(screen, size) if screen is not None else None
         self.redo_stack: list[Move] = []
         self.orientation = HWALL
         self.mouse_pos: tuple[int, int] = (-1, -1)
@@ -86,20 +78,47 @@ class GameController:
 
         self.message = self._turn_message()
 
+    def _configure(self, state, mode, ai_level, human_player, agent=None) -> None:
+        """Validate the whole setup before replacing an in-progress game."""
+        if mode not in (HVH, HVC, FOUR):
+            raise ValueError(f"Unknown mode: {mode!r}")
+        if (mode == FOUR) != (state.num_players == 4):
+            raise ValueError("Game mode and player count disagree")
+        if state.size not in BOARD_SIZES or state.walls_per_player > MAX_CUSTOM_WALLS:
+            raise ValueError("Unsupported board size or wall count")
+        if mode == HVC:
+            if type(human_player) is not int or human_player not in (0, 1):
+                raise ValueError("Invalid human player")
+            if agent is None:
+                if ai_level not in LEVEL_TO_AGENT:
+                    raise ValueError(f"Unknown AI level: {ai_level!r}")
+                agent = make_agent(LEVEL_TO_AGENT[ai_level])
+        else:
+            ai_level, human_player, agent = None, 0, None
+
+        self.mode = mode
+        self.ai_level = ai_level
+        self.human_player = human_player
+        self.ai_player = 1 - human_player if mode == HVC else None
+        self.agent = agent
+        self.state = state
+
     # --- names and messages ------------------------------------------------------
-    def player_names(self) -> tuple[str, str]:
-        if self.mode == HVH:
-            return player_label(0), player_label(1)
+    def player_names(self) -> tuple[str, ...]:
+        if self.mode != HVC:
+            return tuple(player_label(p) for p in range(self.state.num_players))
         names = ["", ""]
         names[self.human_player] = f"You ({player_label(self.human_player)})"
         level = (self.ai_level or self.agent.name).capitalize()
         names[self.ai_player] = f"Computer - {level}"
-        return names[0], names[1]
+        return tuple(names)
 
     def subtitle(self) -> str:
-        if self.mode == HVH:
-            return "Human vs Human"
-        return f"Human vs Computer ({(self.ai_level or self.agent.name).capitalize()})"
+        if self.mode == HVC:
+            label = f"Human vs Computer ({(self.ai_level or self.agent.name).capitalize()})"
+        else:
+            label = "4 players" if self.mode == FOUR else "Human vs Human"
+        return f"{label}   /   {self.state.size} x {self.state.size}"
 
     def _turn_message(self) -> str:
         winner = self.state.winner()
@@ -108,6 +127,8 @@ class GameController:
         name = self.player_names()[self.state.current_player]
         if self.is_ai_turn():
             return f"{name} is thinking..."
+        if self.state.walls_left[self.state.current_player] == 0:
+            return f"{name}: move your pawn."
         return f"{name}: move your pawn or place a wall."
 
     # --- turn helpers ------------------------------------------------------------------
@@ -132,13 +153,13 @@ class GameController:
             return None
         if self._pawn_target(self.mouse_pos) is not None:
             return None
-        wall = renderer.pixel_to_wall(self.mouse_pos, self.orientation)
+        wall = renderer.pixel_to_wall(self.mouse_pos, self.orientation, self.state.size)
         if wall is None:
             return None
         return wall, rules.is_legal(self.state, wall)
 
     def _pawn_target(self, pos) -> Move | None:
-        cell = renderer.pixel_to_cell(pos)
+        cell = renderer.pixel_to_cell(pos, self.state.size)
         if cell is None:
             return None
         move = Move(PAWN, *cell)
@@ -154,7 +175,8 @@ class GameController:
         walls = self.state.h_walls if wall.kind == HWALL else self.state.v_walls
         walls.add((wall.row, wall.col))
         try:
-            blocked = [q for q in (0, 1) if not pathfinding.has_path(self.state, q)]
+            blocked = [q for q in range(self.state.num_players)
+                       if not pathfinding.has_path(self.state, q)]
         finally:
             walls.remove((wall.row, wall.col))
         if blocked:
@@ -176,8 +198,20 @@ class GameController:
             return False
         self.state.apply(move)
         self.redo_stack.clear()
-        self.message = self._turn_message()
+        self.message = self._finish_turn()
         return True
+
+    def _finish_turn(self) -> str:
+        if self.mode == FOUR and not self.state.is_terminal():
+            pending = self.state.current_player
+            self.state.current_player = rules.next_active_player(self.state)
+            if pending != self.state.current_player:
+                skipped = []
+                while pending != self.state.current_player:
+                    skipped.append(str(pending + 1))
+                    pending = (pending + 1) % self.state.num_players
+                return f"No moves for P{', P'.join(skipped)}. " + self._turn_message()
+        return self._turn_message()
 
     def undo(self) -> None:
         """Undo one turn (HvH) or back to the human's previous turn (HvC)."""
@@ -205,17 +239,18 @@ class GameController:
             # Redo the AI's reply too, so the human gets the move back.
             while self.redo_stack and self.state.current_player != self.human_player:
                 self.state.apply(self.redo_stack.pop())
-        self.message = "Move redone. " + self._turn_message()
+        self.message = "Move redone. " + self._finish_turn()
 
     def reset(self) -> None:
         self._cancel_ai()
-        self.state = GameState()
+        self.state = GameState(self.state.size, self.state.walls_per_player, self.state.num_players)
         self.redo_stack.clear()
         self.message = "New game. " + self._turn_message()
 
     def save(self) -> None:
         data = {"mode": self.mode, "ai_level": self.ai_level,
-                "human_player": self.human_player, "state": self.state.to_dict()}
+                "human_player": self.human_player, "state": self.state.to_dict(),
+                "orientation": self.orientation}
         try:
             self.save_path.write_text(json.dumps(data), encoding="utf-8")
         except OSError as exc:
@@ -227,11 +262,18 @@ class GameController:
         try:
             data = json.loads(self.save_path.read_text(encoding="utf-8"))
             state = GameState.from_dict(data["state"])
+            orientation = data.get("orientation", HWALL)
+            if orientation not in (HWALL, VWALL):
+                raise ValueError("Invalid saved wall orientation")
+            self._configure(state, data.get("mode", self.mode), data.get("ai_level", self.ai_level),
+                            data.get("human_player", self.human_player))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.message = f"Could not load {self.save_path}: {exc}"
             return
         self._cancel_ai()
-        self.state = state
+        self.orientation = orientation
+        if self.renderer is not None:
+            self.renderer.size = state.size
         self.redo_stack.clear()
         self.message = "Game loaded. " + self._turn_message()
 
@@ -275,7 +317,7 @@ class GameController:
                 continue
             self.state.apply(move)
             self.redo_stack.clear()
-            self.message = f"Computer played {move.to_notation()}. {self._turn_message()} {note}".strip()
+            self.message = f"Computer played {move.to_notation(self.state.size)}. {self._turn_message()} {note}".strip()
         if self.is_ai_turn() and not self.ai_busy:
             self._start_ai()
 
@@ -308,11 +350,11 @@ class GameController:
         if target is not None:
             self.play(target)
             return
-        wall = renderer.pixel_to_wall(pos, self.orientation)
+        wall = renderer.pixel_to_wall(pos, self.orientation, self.state.size)
         if wall is not None:
             self.play(wall)
             return
-        cell = renderer.pixel_to_cell(pos)
+        cell = renderer.pixel_to_cell(pos, self.state.size)
         if cell is not None:
             self.message = "Invalid move: you can't move your pawn there."
 
@@ -355,7 +397,7 @@ class GameController:
         """Play until Esc (returns "menu") or the window is closed (returns "quit")."""
         if self.screen is None:
             self.screen = pygame.display.set_mode(renderer.WINDOW_SIZE)
-            self.renderer = Renderer(self.screen)
+            self.renderer = Renderer(self.screen, self.state.size)
         clock = pygame.time.Clock()
         self.result = None
         while self.result is None:
