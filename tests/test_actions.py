@@ -56,3 +56,18 @@ def test_cannot_encode_invalid_moves(move):
 def test_non_text_notation():
     with pytest.raises(TypeError):
         Move.from_notation(None)
+
+
+@pytest.mark.parametrize("size", [7, 9, 11])
+def test_custom_notation_round_trip(size):
+    for kind in ("P", "H", "V"):
+        limit = size if kind == "P" else size - 1
+        for r in range(limit):
+            for c in range(limit):
+                move = Move(kind, r, c)
+                assert Move.from_notation(move.to_notation(size), size) == move
+    assert Move("P", size - 2, 0).to_notation(size) == "a2"
+    with pytest.raises(ValueError):
+        Move.from_notation(f"a{size + 1}", size)
+    with pytest.raises(ValueError):
+        Move.from_notation(f"a{size}h", size)

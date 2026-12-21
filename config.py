@@ -6,6 +6,9 @@ See docs/DESIGN.md for the meaning of each value.
 # --- Board ---------------------------------------------------------------
 BOARD_SIZE = 9          # 9x9 cells, rows/cols 0..8
 WALLS_PER_PLAYER = 10
+FOUR_PLAYER_WALLS = 5
+BOARD_SIZES = (7, 9, 11)     # menu choices, independent of the experiment defaults
+MAX_CUSTOM_WALLS = 20
 
 # --- AI ------------------------------------------------------------------
 MEDIUM_DEPTH = 3            # spec: fixed depth >= 3

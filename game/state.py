@@ -1,8 +1,9 @@
 """Game state: pawn positions, walls, walls left, side to move, and move history.
 
 Contract (see docs/DESIGN.md, section 3):
-- Cells are (row, col), 0..8, row 0 at the top.
-- Player 0 starts at (8, 4) and wins on row 0. Player 1 starts at (0, 4) and wins on row 8.
+- Cells are (row, col), counted from the top left.
+- Two players start at the bottom and top. Four start at the bottom, left, top
+  and right (clockwise). Each wins anywhere along the opposite edge.
 - The state is MUTABLE. `apply` pushes onto a history stack and `undo` pops it, so search
   never copies the whole state. Use `copy()` when handing a state to another thread.
 - `apply` does NOT validate. Validate human input with `rules.is_legal` first.
@@ -10,7 +11,7 @@ Contract (see docs/DESIGN.md, section 3):
 
 from __future__ import annotations
 
-from config import BOARD_SIZE, WALLS_PER_PLAYER
+from config import BOARD_SIZE, FOUR_PLAYER_WALLS, WALLS_PER_PLAYER
 from game.actions import HWALL, PAWN, Move
 
 Cell = tuple[int, int]
@@ -18,25 +19,45 @@ Cell = tuple[int, int]
 
 class GameState:
     def __init__(
-        self, size: int = BOARD_SIZE, walls_per_player: int = WALLS_PER_PLAYER
+        self, size: int = BOARD_SIZE, walls_per_player: int | None = None, num_players: int = 2
     ) -> None:
+        if type(num_players) is not int or num_players not in (2, 4):
+            raise ValueError("Choose two or four players")
+        if type(size) is not int or size < 3:
+            raise ValueError("Invalid board size")
+        if walls_per_player is None:
+            walls_per_player = FOUR_PLAYER_WALLS if num_players == 4 else WALLS_PER_PLAYER
+        if type(walls_per_player) is not int or walls_per_player < 0:
+            raise ValueError("Invalid initial wall count")
         self.size = size
-        self.pawns: list[Cell] = [(size - 1, size // 2), (0, size // 2)]
-        self.walls_left = [walls_per_player, walls_per_player]
+        self.num_players = num_players
+        self.walls_per_player = walls_per_player
+        last, mid = size - 1, size // 2
+        # Each goal is (coordinate axis, target value). BFS and victory use the
+        # same definition, including the left/right players' goal columns.
+        if num_players == 4:
+            self.pawns = [(last, mid), (mid, 0), (0, mid), (mid, last)]
+            self.goals = ((0, 0), (1, last), (0, last), (1, 0))
+        else:
+            self.pawns = [(last, mid), (0, mid)]
+            self.goals = ((0, 0), (0, last))
+        self.walls_left = [walls_per_player] * num_players
         self.h_walls: set[Cell] = set()
         self.v_walls: set[Cell] = set()
         self.current_player = 0
-        # The old pawn square, together with the move, is enough to undo a turn.
-        self.history: list[tuple[Move, Cell]] = []
+        # Keep the original two-player format. Four-player entries also record
+        # the mover because a blocked seat can be skipped before the next turn.
+        self.history: list[tuple[Move, Cell] | tuple[Move, Cell, int]] = []
 
-    def goal_row(self, player: int) -> int:
-        return 0 if player == 0 else self.size - 1
+    def goal_row(self, player: int) -> int | None:
+        """Compatibility helper for vertical races. Horizontal goals use columns."""
+        axis, target = self.goals[player]
+        return target if axis == 0 else None
 
     def winner(self) -> int | None:
-        if self.pawns[0][0] == 0:
-            return 0
-        if self.pawns[1][0] == self.size - 1:
-            return 1
+        for p, (axis, target) in enumerate(self.goals):
+            if self.pawns[p][axis] == target:
+                return p
         return None
 
     def is_terminal(self) -> bool:
@@ -60,7 +81,10 @@ class GameState:
     def apply(self, move: Move) -> None:
         """Play an already validated move in place. Pair with undo during search."""
         p = self.current_player
-        self.history.append((move, self.pawns[p]))
+        if self.num_players == 4:
+            self.history.append((move, self.pawns[p], p))
+        else:
+            self.history.append((move, self.pawns[p]))
         target = (move.row, move.col)
         if move.kind == PAWN:
             self.pawns[p] = target
@@ -68,12 +92,13 @@ class GameState:
             walls = self.h_walls if move.kind == HWALL else self.v_walls
             walls.add(target)
             self.walls_left[p] -= 1
-        self.current_player = 1 - p
+        self.current_player = (p + 1) % self.num_players
 
     def undo(self) -> None:
         """Restore one turn. Calling undo on an empty history raises IndexError."""
-        move, previous = self.history.pop()
-        p = 1 - self.current_player
+        entry = self.history.pop()
+        move, previous = entry[0], entry[1]
+        p = entry[2] if self.num_players == 4 else 1 - self.current_player
         self.current_player = p
         if move.kind == PAWN:
             self.pawns[p] = previous
@@ -84,7 +109,7 @@ class GameState:
 
     def copy(self) -> GameState:
         """All items in the containers are immutable, including history entries."""
-        result = GameState(self.size)
+        result = GameState(self.size, self.walls_per_player, self.num_players)
         result.pawns = self.pawns.copy()
         result.walls_left = self.walls_left.copy()
         result.h_walls = self.h_walls.copy()
@@ -95,24 +120,51 @@ class GameState:
 
     def to_dict(self) -> dict:
         """A detached JSON-compatible snapshot with deterministic wall ordering."""
-        return {
+        data = {
             "size": self.size,
             "pawns": [list(cell) for cell in self.pawns],
             "walls_left": self.walls_left.copy(),
             "h_walls": [list(cell) for cell in sorted(self.h_walls)],
             "v_walls": [list(cell) for cell in sorted(self.v_walls)],
             "current_player": self.current_player,
-            "history": [[list(move), list(previous)] for move, previous in self.history],
+            "history": [[list(entry[0]), list(entry[1]), *entry[2:]] for entry in self.history],
         }
+
+        # Preserve the original shape of the standard experiment snapshots.
+        if self.num_players != 2 or self.walls_per_player != WALLS_PER_PLAYER:
+            data.update(num_players=self.num_players, walls_per_player=self.walls_per_player)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> GameState:
         """Restore a snapshot or a fixed experiment position without a history."""
-        state = cls(size=data.get("size", BOARD_SIZE))
+        if not isinstance(data, dict):
+            raise ValueError("Invalid game snapshot")
+        state = cls(data.get("size", BOARD_SIZE), data.get("walls_per_player"),
+                    data.get("num_players", 2))
         state.pawns = [(r, c) for r, c in data["pawns"]]
         state.walls_left = list(data["walls_left"])
         state.h_walls = {(r, c) for r, c in data["h_walls"]}
         state.v_walls = {(r, c) for r, c in data["v_walls"]}
         state.current_player = data["current_player"]
-        state.history = [(Move(*move), (r, c)) for move, (r, c) in data.get("history", [])]
+        for entry in data.get("history", []):
+            if state.num_players == 4:
+                move, (r, c), actor = entry
+                if type(actor) is not int or not 0 <= actor < 4:
+                    raise ValueError("Invalid saved turn")
+                state.history.append((Move(*move), (r, c), actor))
+            else:
+                move, (r, c) = entry
+                state.history.append((Move(*move), (r, c)))
+        if (len(state.pawns) != state.num_players or len(set(state.pawns)) != state.num_players
+                or len(state.walls_left) != state.num_players
+                or type(state.current_player) is not int
+                or not 0 <= state.current_player < state.num_players
+                or any(type(w) is not int or not 0 <= w <= state.walls_per_player
+                       for w in state.walls_left)):
+            raise ValueError("Invalid players or wall counts")
+        for cells, limit in ((state.pawns, state.size),
+                             (state.h_walls | state.v_walls, state.size - 1)):
+            if any(type(x) is not int or not 0 <= x < limit for cell in cells for x in cell):
+                raise ValueError("Saved coordinates outside the board")
         return state
