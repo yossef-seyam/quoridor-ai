@@ -15,8 +15,10 @@ Implementation notes:
 - Minimax is written in negamax form: a position's score is always from the side to
   move, and a child's score is negated. This is the same algorithm with one code path
   for both players.
-- The deadline is checked every `TIME_CHECK_INTERVAL` nodes. One node here can cost a
-  few BFS runs, so the interval is kept small to stay well inside the safety margin.
+- The deadline is checked at EVERY node and also inside move generation and ordering
+  (candidate_moves / order_moves call `check` before each BFS). Those two functions are the
+  most expensive part of a node, so checking only every few nodes could overrun the limit.
+  time.perf_counter() costs well under a microsecond, far less than one BFS.
 - apply/undo are paired with try/finally, so the state is restored even when
   SearchTimeout unwinds the recursion.
 - use_tt (bonus): a table keyed by the position remembers the best move found there.
@@ -37,8 +39,6 @@ from game.actions import Move
 from game.pathfinding import shortest_path_length
 from game.rules import legal_moves, legal_pawn_moves
 from game.state import GameState
-
-TIME_CHECK_INTERVAL = 16    # nodes between deadline checks
 
 
 class SearchTimeout(Exception):
@@ -77,24 +77,24 @@ class _Searcher:
         self.nodes = 0
 
     def _moves(self, first: Move | None) -> list[Move]:
-        moves = candidate_moves(self.state)
+        moves = candidate_moves(self.state, check=self.check_time)
         if self.tt is not None and first is None:
             first = self.tt.get(_position_key(self.state))
         if self.ordering:
-            return order_moves(self.state, moves, best_first=first)
+            return order_moves(self.state, moves, best_first=first, check=self.check_time)
         if first is not None and first in moves:
             moves.remove(first)
             moves.insert(0, first)
         return moves
 
+    def check_time(self) -> None:
+        """Raise SearchTimeout once the deadline has passed (no-op without a deadline)."""
+        if self.deadline is not None and time.perf_counter() >= self.deadline:
+            raise SearchTimeout
+
     def _tick(self) -> None:
         self.nodes += 1
-        if (
-            self.deadline is not None
-            and self.nodes % TIME_CHECK_INTERVAL == 0
-            and time.perf_counter() >= self.deadline
-        ):
-            raise SearchTimeout
+        self.check_time()
 
     def node(self, depth: int, ply: int, alpha: float, beta: float,
              first: Move | None = None) -> tuple[float, Move | None]:

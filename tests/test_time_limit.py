@@ -53,6 +53,45 @@ def test_tt_option_also_respects_limit():
     assert is_legal(state, result.move)
 
 
+def test_move_generation_checks_the_clock_before_every_wall_probe():
+    """candidate_moves must call `check` before each BFS-backed wall test, so a search
+    cannot overrun its deadline while generating moves."""
+    from ai.move_ordering import candidate_moves
+    from ai.search import SearchTimeout
+
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 3:
+            raise SearchTimeout
+
+    state = crowded()
+    before = state.to_dict()
+    with pytest.raises(SearchTimeout):
+        candidate_moves(state, check=check)
+    assert len(calls) == 3
+    assert state.to_dict() == before
+
+
+def test_search_past_deadline_stops_immediately():
+    from ai.search import SearchTimeout, search
+
+    with pytest.raises(SearchTimeout):
+        search(crowded(), 3, weights=W, deadline=time.perf_counter() - 1)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("limit", [0.3, 0.6])
+def test_short_limits_never_overrun(limit):
+    """Repeat short searches: the clock is checked inside move generation too, so even
+    small budgets finish inside the limit every time."""
+    for make in (GameState, crowded):
+        for _ in range(5):
+            _, elapsed = run_timed(make(), limit)
+            assert elapsed < limit
+
+
 def test_tiny_budget_still_returns_a_legal_move():
     result, elapsed = run_timed(crowded(), 0.01)
     assert elapsed < 0.5

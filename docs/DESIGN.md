@@ -199,7 +199,7 @@ Mitigations, all required, not optional:
 
 ### 5.3 Time control (Hard)
 
-- Deadline = `start + HARD_TIME_LIMIT - HARD_SAFETY_MARGIN` (1.85 s).
+- Deadline = `start + HARD_TIME_LIMIT - HARD_SAFETY_MARGIN` (1.75 s).
 - Before depth 1, compute a fallback (greedy step), so a legal move always exists.
 - Check `time.perf_counter()` every ~256 nodes. On timeout raise `SearchTimeout` and discard the unfinished depth.
 - Next depth searches the previous best move first (ordering).
@@ -298,4 +298,4 @@ Rules: games longer than `MAX_PLIES` (200) are draws and are reported as such. H
 3. Easy level in the GUI is the Greedy agent; the Random agent is used only for experiments.
 4. AI-vs-AI games longer than 200 plies are counted as draws.
 5. Player 0 (bottom) always moves first.
-6. The Hard AI's 2 s limit is wall-clock time measured inside `choose_move`, with a 0.15 s safety margin.
+6. The Hard AI's 2 s limit is wall-clock time measured inside `choose_move`, with a 0.25 s safety margin.
