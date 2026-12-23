@@ -4,9 +4,15 @@ Wall-candidate filtering (DESIGN.md section 5.2): full minimax over ~130 moves p
 far too slow in Python, so search only considers walls that touch the opponent's shortest
 path or are near either pawn. The GUI still uses rules.legal_moves (the full set) for humans.
 This filter is used identically with and without alpha-beta, so the pruning experiment is fair.
+
+Time control: both functions run several BFS searches per call, so they accept an optional
+`check` callable. The search passes its deadline check here; it is called before every BFS
+and raises SearchTimeout once time is up, so move generation cannot overrun the deadline.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from game.actions import HWALL, PAWN, VWALL, Move
 from game.pathfinding import shortest_path, shortest_path_length
@@ -48,7 +54,11 @@ def _walls_touching(cell: Cell) -> set[Move]:
     }
 
 
-def candidate_moves(state: GameState) -> list[Move]:
+def _no_check() -> None:
+    pass
+
+
+def candidate_moves(state: GameState, check: Callable[[], None] = _no_check) -> list[Move]:
     """Legal pawn moves + filtered legal walls for the current player.
 
     Walls kept: every wall that cuts the opponent's current shortest path (the only walls
@@ -61,14 +71,19 @@ def candidate_moves(state: GameState) -> list[Move]:
     if state.is_terminal() or state.walls_left[player] <= 0:
         return moves
     opponent = 1 - player
+    check()
     walls = _walls_cutting(_path_edges(state, opponent))
     walls |= _walls_touching(state.pawns[player])
     walls |= _walls_touching(state.pawns[opponent])
-    moves.extend(m for m in sorted(walls) if is_legal(state, m))
+    for wall in sorted(walls):
+        check()     # each is_legal can run two BFS searches
+        if is_legal(state, wall):
+            moves.append(wall)
     return moves
 
 
-def order_moves(state: GameState, moves: list[Move], best_first: Move | None = None) -> list[Move]:
+def order_moves(state: GameState, moves: list[Move], best_first: Move | None = None,
+                check: Callable[[], None] = _no_check) -> list[Move]:
     """Most promising first: previous-iteration best move, then pawn moves along the
     shortest path, then walls that lengthen the opponent's path most.
 
@@ -81,6 +96,7 @@ def order_moves(state: GameState, moves: list[Move], best_first: Move | None = N
     """
     player = state.current_player
     opponent = 1 - player
+    check()
     my_len = shortest_path_length(state, player)
     opp_len = shortest_path_length(state, opponent)
     cutters = _walls_cutting(_path_edges(state, opponent))
@@ -88,6 +104,7 @@ def order_moves(state: GameState, moves: list[Move], best_first: Move | None = N
     def key(move: Move) -> tuple[int, int]:
         if move == best_first:
             return (0, 0)
+        check()
         if move.kind == PAWN:
             state.apply(move)
             try:
